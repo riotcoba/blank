@@ -19,13 +19,14 @@
       resize: none; outline: none; margin-bottom: 15px;
     }
     textarea:focus { border-color: #0a84ff; }
-    .btn-group { display: flex; gap: 10px; }
+    .btn-group { display: flex; gap: 10px; flex-wrap: wrap; }
     button {
-      flex: 1; padding: 14px; border: none; border-radius: 10px;
-      font-size: 16px; font-weight: 600; cursor: pointer;
+      flex: 1; min-width: 130px; padding: 14px; border: none; border-radius: 10px;
+      font-size: 15px; font-weight: 600; cursor: pointer;
     }
     .btn-primary { background: #0a84ff; color: #fff; }
     .btn-secondary { background: #2c2c2e; color: #fff; }
+    .btn-danger { background: #ff453a; color: #fff; }
     
     /* Модальное окно при повторном открытии */
     #modal-overlay {
@@ -49,7 +50,8 @@
   <textarea id="code-input" placeholder="Вставьте сюда полный HTML/CSS/JS код..."></textarea>
   
   <div class="btn-group">
-    <button class="btn-secondary" onclick="clearInput()">Очистить</button>
+    <button class="btn-secondary" onclick="clearInput()">Очистить поле</button>
+    <button class="btn-danger" onclick="hardResetEnvironment()">Сбросить всё</button>
     <button class="btn-primary" onclick="saveAndRun()">Сохранить и запустить</button>
   </div>
 
@@ -71,7 +73,7 @@
     const CODE_KEY = 'savedAppCode';
     let cachedCode = '';
 
-    // 1. Запрос постоянного хранилища (чтобы iPadOS не удаляла данные)
+    // 1. Запрос постоянного хранилища
     async function initStoragePersistence() {
       const statusEl = document.getElementById('storage-status');
       if (navigator.storage && navigator.storage.persist) {
@@ -116,11 +118,58 @@
       });
     }
 
-    // 3. Запуск кода с полным доступом к среде
+    // 3. Полный сброс среды (абсолютно всё)
+    async function hardResetEnvironment() {
+      if (!confirm('ВНИМАНИЕ! Это действие удалит сохраненный код, все базы данных IndexedDB, localStorage и кэш приложения. Продолжить?')) {
+        return;
+      }
+
+      try {
+        // Очистка localStorage и sessionStorage
+        localStorage.clear();
+        sessionStorage.clear();
+
+        // Удаление всех баз данных IndexedDB (включая сторонние, созданные запущенным кодом)
+        if (indexedDB.databases) {
+          const dbs = await indexedDB.databases();
+          for (const db of dbs) {
+            if (db.name) {
+              await new Promise((resolve, reject) => {
+                const req = indexedDB.deleteDatabase(db.name);
+                req.onsuccess = () => resolve();
+                req.onerror = () => reject();
+                req.onblocked = () => resolve();
+              });
+            }
+          }
+        }
+
+        // Очистка кэшей Service Worker
+        if ('caches' in window) {
+          const cacheKeys = await caches.keys();
+          for (const key of cacheKeys) {
+            await caches.delete(key);
+          }
+        }
+
+        // Сброс Service Worker
+        if ('serviceWorker' in navigator) {
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          for (const reg of registrations) {
+            await reg.unregister();
+          }
+        }
+
+        alert('Среда успешно и полностью очищена!');
+        window.location.reload();
+      } catch (e) {
+        alert('Ошибка при сбросе: ' + e.message);
+      }
+    }
+
+    // 4. Запуск кода
     function executeCode(code) {
       if (!code.trim()) return alert('Поле кода пустое!');
-      
-      // Полная замена документа: код получает 100% прав основного окна
       document.open();
       document.write(code);
       document.close();
@@ -137,16 +186,14 @@
       document.getElementById('code-input').value = '';
     }
 
-    // 4. Инициализация при запуске
+    // 5. Инициализация при запуске
     window.addEventListener('DOMContentLoaded', async () => {
       await initStoragePersistence();
 
-      // Регистрация Service Worker для офлайна
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('./sw.js').catch(console.error);
       }
 
-      // Проверяем, есть ли уже сохраненный код
       cachedCode = await loadCodeFromDB();
       if (cachedCode) {
         document.getElementById('code-input').value = cachedCode;
